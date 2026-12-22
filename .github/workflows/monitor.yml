@@ -1,0 +1,48 @@
+name: DMIT Stock & News Monitor
+
+on:
+  schedule:
+    # 每 5 分钟触发一次；单次运行内每 30 秒轮询一次（共 ~4 分钟），实现 30 秒级实时监控
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      send_test:
+        description: "发送一条微信测试通知（验证 PushPlus Token 是否生效）"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dmit-monitor-state
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run DMIT monitor
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          TARGET_MODELS: "LAX.AS3.Pro.TINY"
+          # 手动触发只跑一轮即可快速返回；定时触发在 4 分钟窗口内每 30 秒检查一次
+          LOOP_SECONDS: ${{ github.event_name == 'workflow_dispatch' && '0' || '230' }}
+          INTERVAL_SECONDS: "30"
+          SEND_TEST_NOTIFY: ${{ github.event.inputs.send_test || 'false' }}
+        run: python3 monitor.py --state state.json
+
+      - name: Commit updated state.json
+        run: |
+          if [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            git commit -m "chore: update monitor state"
+            git push
+          fi

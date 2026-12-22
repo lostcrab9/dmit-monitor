@@ -1,0 +1,29 @@
+{
+  "inventory": {
+    "LAX.AS3.Pro.TINY": "OutOfStock",
+    "LAX.AS3.Pro.Pocket": "OutOfStock",
+    "LAX.AS3.Pro.STARTER": "OutOfStock",
+    "LAX.AS3.EB.TINY": "OutOfStock",
+    "LAX.AS3.EB.Pocket": "OutOfStock",
+    "LAX.AS3.EB.STARTER": "OutOfStock",
+    "TYO.AS3.Pro.TINY": "OutOfStock",
+    "TYO.AS3.Pro.STARTER": "OutOfStock",
+    "TYO.AS3.Pro.MINI": "OutOfStock",
+    "TYO.AS3.T1.WEE": "OutOfStock",
+    "HKG.AS3.Pro.TINY": "InStock",
+    "HKG.AS3.Pro.STARTER": "InStock",
+    "HKG.AS3.Pro.MINI": "InStock",
+    "HKG.AN5.Pro.MINI": "InStock",
+    "HKG.AN5.Pro.MICRO": "InStock",
+    "HKG.AN5.Pro.MEDIUM": "InStock",
+    "HKG.AS3.T1.WEE": "InStock",
+    "LAX.AS3.T1.WEE": "OutOfStock",
+    "LAX.AN4.Pro.MINI": "OutOfStock",
+    "LAX.AN4.Pro.MICRO": "OutOfStock"
+  },
+  "tg_last_id": {
+    "vps_soso": 780,
+    "DMIT_INC_CN": 988
+  },
+  "updated_at": "2026-12-22T23:01:50.199735+08:00"
+}
