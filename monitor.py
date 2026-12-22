@@ -8,7 +8,8 @@ DMIT LAX.AS3.Pro.TINY 补货与消息监控脚本（纯 Python 标准库，零�
 3. https://t.me/s/DMIT_INC_CN           — DMIT 官方中文公告频道
 
 推送渠道：
-- PushPlus（微信推送，通过环境变量 PUSHPLUS_TOKEN 配置）
+- iPhone Bark（推荐，免实名免注册，通过环境变量 BARK_URL 配置，支持完整 URL 或 Key）
+- PushPlus（可选，通过环境变量 PUSHPLUS_TOKEN 配置）
 """
 
 from __future__ import annotations
@@ -63,9 +64,67 @@ def http_get(url: str, timeout: int = 15) -> str:
         return resp.read().decode("utf-8", errors="ignore")
 
 
+def normalize_bark_endpoint(bark_url: str) -> str:
+    """支持传入完整 Bark URL（如 https://api.day.app/xxx/）或纯 device_key。"""
+    val = bark_url.strip().rstrip("/")
+    if not val:
+        return ""
+    if not val.startswith("http://") and not val.startswith("https://"):
+        return f"https://api.day.app/{val}"
+    return val
+
+
+def send_bark(
+    bark_url: str,
+    title: str,
+    body: str,
+    click_url: str = "",
+    urgent: bool = False,
+    ring_call: bool = False,
+) -> bool:
+    endpoint = normalize_bark_endpoint(bark_url)
+    if not endpoint:
+        return False
+
+    payload_dict: dict[str, Any] = {
+        "title": title[:100],
+        "body": body[:1800],
+        "group": "DMIT",
+        "level": "timeSensitive" if urgent else "active",
+    }
+    if click_url:
+        payload_dict["url"] = click_url
+    if urgent:
+        payload_dict["sound"] = "alarm"
+    if ring_call:
+        payload_dict["call"] = "1"
+
+    payload = json.dumps(payload_dict, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=payload,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": USER_AGENT,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            res = json.loads(raw)
+            if res.get("code") == 200:
+                log(f"Bark 推送成功：{title}")
+                return True
+            log(f"Bark 推送返回异常：{raw}")
+            return False
+    except Exception as exc:
+        log(f"Bark 推送失败：{exc}")
+        return False
+
+
 def send_pushplus(token: str, title: str, content_html: str) -> bool:
     if not token:
-        log(f"[DRY-RUN] 未设置 PUSHPLUS_TOKEN，跳过微信推送：{title}")
         return False
 
     payload = json.dumps(
@@ -98,6 +157,27 @@ def send_pushplus(token: str, title: str, content_html: str) -> bool:
     except Exception as exc:
         log(f"PushPlus 推送失败：{exc}")
         return False
+
+
+def notify_all(
+    bark_url: str,
+    pushplus_token: str,
+    title: str,
+    plain_body: str,
+    html_body: str,
+    click_url: str = "",
+    urgent: bool = False,
+    ring_call: bool = False,
+) -> bool:
+    if not bark_url and not pushplus_token:
+        log(f"[DRY-RUN] 未配置 BARK_URL / PUSHPLUS_TOKEN，跳过推送：{title}")
+        return False
+    ok = False
+    if bark_url:
+        ok = send_bark(bark_url, title, plain_body, click_url=click_url, urgent=urgent, ring_call=ring_call) or ok
+    if pushplus_token:
+        ok = send_pushplus(pushplus_token, title, html_body) or ok
+    return ok
 
 
 def format_cst_time(iso_str: str) -> str:
@@ -270,7 +350,8 @@ def render_tg_html(label: str, post: dict[str, Any]) -> str:
 def run_once(
     state: dict[str, Any],
     target_models: set[str],
-    token: str,
+    bark_url: str,
+    pushplus_token: str,
     notify_other_restock: bool,
     send_test: bool = False,
 ) -> tuple[bool, bool]:
@@ -300,17 +381,41 @@ def run_once(
                 is_target = name in target_models
                 if cur == "InStock" and (is_target or notify_other_restock):
                     title = f"🚨【DMIT补货】{name} (${item['price']}) 有货啦！"
-                    send_pushplus(token, title, render_stock_html(item, True))
+                    plain = (
+                        f"配置：{item['description']}\n"
+                        f"价格：${item['price']} {item['currency']}\n"
+                        f"点击本通知直达下单页：{item['url']}"
+                    )
+                    notify_all(
+                        bark_url=bark_url,
+                        pushplus_token=pushplus_token,
+                        title=title,
+                        plain_body=plain,
+                        html_body=render_stock_html(item, True),
+                        click_url=item["url"],
+                        urgent=True,
+                        ring_call=is_target,
+                    )
                     notified = True
                 elif cur == "OutOfStock" and old == "InStock" and is_target:
                     title = f"⚪【DMIT售罄】{name} 已无货"
-                    send_pushplus(token, title, render_stock_html(item, False))
+                    plain = f"{item['description']} 已售罄。\n库存页：{VPSOSO_DMIT_URL}"
+                    notify_all(
+                        bark_url=bark_url,
+                        pushplus_token=pushplus_token,
+                        title=title,
+                        plain_body=plain,
+                        html_body=render_stock_html(item, False),
+                        click_url=VPSOSO_DMIT_URL,
+                        urgent=False,
+                    )
                     notified = True
     except Exception as exc:
         log(f"抓取 DMIT 库存失败：{exc}")
 
     # 2. 检测 Telegram 频道最新消息
-    latest_posts_summary: list[str] = []
+    latest_posts_summary_html: list[str] = []
+    latest_posts_summary_plain: list[str] = []
     for channel, label in TG_CHANNELS:
         try:
             posts = fetch_tg_channel(channel)
@@ -318,10 +423,11 @@ def run_once(
                 log(f"频道 {channel} 未解析到消息")
                 continue
             newest = posts[-1]
-            latest_posts_summary.append(
+            latest_posts_summary_html.append(
                 f"<b>{html.escape(label)}</b>（{html.escape(format_cst_time(newest['time']))}）："
                 f"{html.escape(newest['text'][:120])}"
             )
+            latest_posts_summary_plain.append(f"{label}：{newest['text'][:80]}")
             last_id = tg_last.get(channel)
             if last_id is None:
                 # 首次运行只记录基线，不把历史旧消息一次性轰炸出去
@@ -335,9 +441,23 @@ def run_once(
                 # 防止意外大批量补推，最多连续推最近 5 条
                 for post in new_posts[-5:]:
                     first_line = post["text"].splitlines()[0][:45]
-                    prefix = "🔥" if any(k in post["text"].upper() for k in ("LAX.AS3.PRO.TINY", "补货", "放货", "回正", "上新")) else "📢"
+                    is_hot = any(
+                        k in post["text"].upper()
+                        for k in ("LAX.AS3.PRO.TINY", "补货", "放货", "回正", "上新")
+                    )
+                    prefix = "🔥" if is_hot else "📢"
                     title = f"{prefix} {label}: {first_line}"
-                    send_pushplus(token, title, render_tg_html(label, post))
+                    plain = f"{post['text']}\n\n时间：{format_cst_time(post['time'])}"
+                    click = DMIT_BUY_URL_MAP["LAX.AS3.Pro.TINY"] if is_hot else post["url"]
+                    notify_all(
+                        bark_url=bark_url,
+                        pushplus_token=pushplus_token,
+                        title=title,
+                        plain_body=plain,
+                        html_body=render_tg_html(label, post),
+                        click_url=click,
+                        urgent=is_hot,
+                    )
                     notified = True
                 tg_last[channel] = new_posts[-1]["id"]
                 changed = True
@@ -349,26 +469,42 @@ def run_once(
 
     # 3. 如果请求了测试推送，发送当前状态汇总
     if send_test:
-        target_lines = []
+        target_lines_html = []
+        target_lines_plain = []
         for m in sorted(target_models):
             info = latest_inv.get(m)
             if info:
                 status_cn = "✅ 有货" if info["availability"] == "InStock" else "❌ 缺货"
-                target_lines.append(
+                target_lines_html.append(
                     f"<li><b>{html.escape(m)}</b>：{status_cn}（${html.escape(info['price'])}，{html.escape(info['description'])}）</li>"
                 )
+                target_lines_plain.append(f"{m}：{status_cn}（${info['price']}）")
             else:
-                target_lines.append(f"<li><b>{html.escape(m)}</b>：暂未获取到状态</li>")
+                target_lines_html.append(f"<li><b>{html.escape(m)}</b>：暂未获取到状态</li>")
+                target_lines_plain.append(f"{m}：暂未获取到状态")
         summary_html = (
             "<h3>✅ DMIT 补货监控已就绪</h3>"
             "<p><b>当前重点机型状态：</b></p>"
-            f"<ul>{''.join(target_lines)}</ul>"
+            f"<ul>{''.join(target_lines_html)}</ul>"
             f"<p><b>直达购买页：</b><a href=\"{DMIT_BUY_URL_MAP['LAX.AS3.Pro.TINY']}\">"
             f"{DMIT_BUY_URL_MAP['LAX.AS3.Pro.TINY']}</a></p>"
             "<p><b>最近频道动态基线：</b></p>"
-            "<ul>" + "".join(f"<li>{line}</li>" for line in latest_posts_summary) + "</ul>"
+            "<ul>" + "".join(f"<li>{line}</li>" for line in latest_posts_summary_html) + "</ul>"
         )
-        send_pushplus(token, "✅ DMIT 监控测试成功（当前状态汇总）", summary_html)
+        summary_plain = (
+            "重点机型：" + "；".join(target_lines_plain) + "\n"
+            + "\n".join(latest_posts_summary_plain)
+            + "\n\n点本通知可直达 LAX.AS3.Pro.TINY 下单页"
+        )
+        notify_all(
+            bark_url=bark_url,
+            pushplus_token=pushplus_token,
+            title="✅ DMIT 补货监控已上线（测试成功）",
+            plain_body=summary_plain,
+            html_body=summary_html,
+            click_url=DMIT_BUY_URL_MAP["LAX.AS3.Pro.TINY"],
+            urgent=True,
+        )
         notified = True
 
     return changed, notified
@@ -398,11 +534,12 @@ def main() -> int:
         "--test",
         action="store_true",
         default=os.environ.get("SEND_TEST_NOTIFY", "").lower() in ("1", "true", "yes"),
-        help="发送一条微信测试通知",
+        help="发送一条测试通知",
     )
     args = parser.parse_args()
 
-    token = os.environ.get("PUSHPLUS_TOKEN", "").strip()
+    bark_url = os.environ.get("BARK_URL", "").strip()
+    pushplus_token = os.environ.get("PUSHPLUS_TOKEN", "").strip()
     notify_other = os.environ.get("NOTIFY_OTHER_RESTOCK", "").lower() in ("1", "true", "yes")
     target_models = {m.strip() for m in args.targets.split(",") if m.strip()}
     state_path = Path(args.state)
@@ -418,7 +555,8 @@ def main() -> int:
         changed, notified = run_once(
             state=state,
             target_models=target_models,
-            token=token,
+            bark_url=bark_url,
+            pushplus_token=pushplus_token,
             notify_other_restock=notify_other,
             send_test=(args.test and round_num == 1),
         )
